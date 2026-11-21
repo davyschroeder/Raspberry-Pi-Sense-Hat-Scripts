@@ -74,13 +74,21 @@ def run(main):
 
 OFF = (0, 0, 0)
 BACKGROUND = (0, 40, 0)   # Faint scrolling background lines
-# Trail shades, index 1 (dim tail) .. 4 (bright head)
-GREENS = [OFF, (0, 120, 0), (0, 160, 0), (0, 200, 0), (0, 255, 0)]
-GLITCH = (0, 255, 0)      # Colour of the rare single bright "glitch" pixel
+SPARK = (0, 160, 0)       # Colour of the short flashes in the dark gaps
+GLITCH = (200, 255, 200)  # Colour of the rare single "glitch" pixel: almost white, so it stands out
 # The head (lowest pixel) of every trail flickers through these greens, a new one each frame
 HEAD_GREENS = [(0, 255, 0), (120, 255, 120), (180, 255, 180), (0, 220, 80), (80, 255, 40)]
 
-DROP_CHANCE = 0.11         # Chance per column per frame that a new trail starts
+# The tail fades from TAIL_BRIGHT just behind the head to TAIL_DIM at its end. The LEDs look much
+# brighter than their number at low values, so the steps follow a curve (TAIL_GAMMA) instead of a
+# straight line: that way every step of the tail looks about equally darker than the one before.
+TAIL_BRIGHT = 210
+TAIL_DIM = 45
+TAIL_GAMMA = 2.0
+
+SPEEDS = [1, 2, 3]         # Frames per step down for a new trail: 1 = fast, 3 = slow
+DROP_CHANCE = 0.2          # Chance per column per frame that a new trail starts (when there is room)
+GAP = 1                    # Empty rows kept between two trails in the same column
 SPARK_CHANCE = 0.10        # Chance per frame of a short, still flash somewhere
 SPARK_FRAMES = 2           # How many frames a flash stays lit
 GLITCH_CHANCE = 0.01       # Chance per frame of one bright random pixel
@@ -102,35 +110,65 @@ class Drop:
         """Start a new drop just above the top of the screen, with random length and speed."""
         self.y = -1                                   # Head starts one row above the screen
         self.length = random.randint(5, 8)            # Head + tail, in pixels
-        self.ticks_per_step = random.choice([1, 2])   # 1 = fast, 2 = slow
+        self.ticks_per_step = random.choice(SPEEDS)   # 1 = fast, 3 = slow
         self.ticks = 0                                # Frames since the last step down
+        self.shades = tail_shades(self.length)        # Colour of every tail pixel, behind the head
+
+    def top(self):
+        """The row of the last tail pixel (can be above the screen)."""
+        return self.y - self.length + 1
 
     def pixels(self):
         """Yield (row, colour) for every pixel of the trail that is on the screen.
 
         i counts from the head (i = 0) up the tail. The head gets a random
         bright green from HEAD_GREENS each frame, so it flickers. The tail
-        fades: GREENS[3], [2], then [1] for everything after that.
+        fades step by step, see tail_shades().
         """
         for i in range(self.length):
             y = self.y - i
             # Skip the parts that are above or below the screen
             if 0 <= y <= 7:
-                color =random.choice(HEAD_GREENS) if i == 0 else GREENS[max(1, 4 - i)]
+                color = random.choice(HEAD_GREENS) if i == 0 else self.shades[i - 1]
                 yield y, color
 
-    def advance(self):
+    def advance(self, ahead=None):
         """Move down; returns False once the whole trail has left the screen.
 
         Called once per frame. A fast drop moves down every frame, a slow one
-        every second frame. The trail is gone when even its last tail pixel
-        (row self.y - self.length + 1) is below row 7.
+        every second or third frame. The trail is gone when even its last tail
+        pixel (row self.top()) is below row 7.
+
+        Args:
+            ahead: the drop below this one in the same column, or None. A faster
+                drop waits behind a slower one instead of running into its tail,
+                so two trails never melt into one.
         """
         self.ticks += 1
         if self.ticks >= self.ticks_per_step:
-            self.y += 1
+            if ahead is None or self.y + 1 < ahead.top() - GAP:
+                self.y += 1
             self.ticks = 0
-        return self.y - self.length < 7
+        return self.top() <= 7
+
+    def leaves_room(self):
+        """True when this drop is far enough down for a new trail to start above it."""
+        return self.top() > GAP
+
+
+def tail_shades(length):
+    """The colours of the tail pixels behind the head, from bright to dim.
+
+    Evenly spaced on a curve between TAIL_BRIGHT and TAIL_DIM (see TAIL_GAMMA),
+    so each pixel looks a step darker than the one before it.
+    """
+    count = length - 1
+    shades = []
+    for i in range(count):
+        level = 1 - i / max(1, count - 1)   # 1 for the first tail pixel, 0 for the last
+        green = round(TAIL_DIM + (TAIL_BRIGHT - TAIL_DIM) * level ** TAIL_GAMMA)
+        shades.append((0, green, 0))
+    return shades
 
 
 class BackgroundLine:
@@ -171,12 +209,12 @@ class Spark:
         """Put a spark on a random pixel.
 
         Args:
-            color: its colour; None means the medium green GREENS[2].
+            color: its colour; None means SPARK.
             frames: how many frames it stays lit.
         """
         self.x = random.randint(0, 7)
         self.y = random.randint(0, 7)
-        self.color = color or GREENS[2]
+        self.color = color or SPARK
         self.frames = frames
 
     def draw(self, frame):
@@ -198,11 +236,14 @@ def main():
 
     Each frame is built from scratch in layers: first the faint background
     dots, then the falling trails on top, then the sparks in the dark gaps.
+    The frames follow a fixed clock, so the time spent drawing doesn't make
+    the rain slower.
     """
     sense = init(hat)
     columns = [[] for _ in range(8)]                    # The falling Drops in each column
     background = [BackgroundLine() for _ in range(8)]   # One background line per column
     sparks = []                                         # Flashes that are lit right now
+    next_frame = time.monotonic()
 
     while True:
         # Start every frame with a black screen (frame[y][x])
@@ -214,17 +255,21 @@ def main():
             for y in background[x].pixels():
                 frame[y][x] = BACKGROUND
 
-            # Now and then a new trail starts at the top of this column
-            if random.random() < DROP_CHANCE:
-                columns[x].append(Drop())
+            # Now and then a new trail starts at the top of this column, but
+            # only when the last one has moved far enough down
+            drops = columns[x]
+            if random.random() < DROP_CHANCE and (not drops or drops[-1].leaves_room()):
+                drops.append(Drop())
 
             # Layer 2: draw every trail, move it down, and keep only the
-            # ones that are still (partly) on the screen
+            # ones that are still (partly) on the screen. The list goes from
+            # the lowest (oldest) drop to the newest, so each drop knows the
+            # one ahead of it.
             alive = []
-            for drop in columns[x]:
+            for i, drop in enumerate(drops):
                 for y, color in drop.pixels():
                     frame[y][x] = color
-                if drop.advance():
+                if drop.advance(drops[i - 1] if i > 0 else None):
                     alive.append(drop)
             columns[x] = alive
 
@@ -236,9 +281,14 @@ def main():
             sparks.append(Spark(GLITCH, frames=1))
         sparks = [spark for spark in sparks if spark.draw(frame)]
 
-        # Show the finished frame and wait for the next one
+        # Show the finished frame and wait until the next one is due
         sense.set_pixels(flatten(frame))
-        time.sleep(FRAME_DELAY)
+        next_frame += FRAME_DELAY
+        delay = next_frame - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        else:
+            next_frame = time.monotonic()   # Running behind (a busy Pi): don't try to catch up
 
 
 if __name__ == "__main__":
