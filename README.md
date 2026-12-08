@@ -8,6 +8,7 @@ Little animations and games for the 8×8 LED matrix of the
 | Script | What it shows |
 | --- | --- |
 | `beating_heart.py` | A red heart pulsing like a heartbeat |
+| `christmas.py` | A Christmas tree with twinkling lights, a shining star, two presents and snow falling around it. Push the joystick up or down for more or less snow, press it for another way of lighting the tree |
 | `cpu_temp.py` | The Pi's CPU temperature as two digits plus a bar, green to red. A wild flame flares up when it runs hot; a happy ^_^ face pops up when it stays cool |
 | `fireplace.py` | A crackling log fire: flickering flames that lean with the draught, glowing embers between the logs and sparks flying up. Push the joystick up or down for a bigger or smaller fire, press it to put a log on |
 | `firefly.py` | Softly coloured fireflies drifting and glowing in the dark |
