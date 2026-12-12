@@ -285,6 +285,7 @@ OFF = (0, 0, 0)
 CITY = (255, 255, 255)
 LAUNCHER = (110, 110, 110)
 LAUNCHER_DOWN = (60, 0, 0)       # The launcher after a hit: no more firing this wave
+LAUNCHER_EMPTY = (25, 25, 25)    # The launcher with no interceptors left this wave
 MISSILE = (255, 0, 0)            # Head of an enemy missile ...
 TRAIL = (90, 0, 0)               # ... and the trail it leaves
 INTERCEPTOR = (0, 255, 255)
@@ -338,6 +339,10 @@ class Blast:
 
     def covers(self, x, y):
         return (x - self.x) ** 2 + (y - self.y) ** 2 <= self.radius() ** 2
+
+    def will_cover(self, x, y):
+        """True while the fireball is still growing and will reach (x, y) at its biggest."""
+        return self.age < BLAST_TIME / 2 and (x - self.x) ** 2 + (y - self.y) ** 2 <= self.max_radius ** 2
 
 
 class Game:
@@ -446,8 +451,8 @@ class Game:
         for m in self.missiles:
             if any(abs(i[2] - m.x) < 2 and abs(i[3] - m.y) < 3 for i in self.interceptors):
                 continue                  # Already being dealt with
-            if any(b.covers(m.x, m.y + 0.5) for b in self.blasts):
-                continue
+            if any(b.covers(m.x, m.y + 0.5) or b.will_cover(m.x, m.y + 0.5) for b in self.blasts):
+                continue                  # A fireball has it, or will have it once it has grown
             if m.y < 0.8:
                 continue                  # Let it come down a bit first
             threats.append(m)
@@ -513,7 +518,7 @@ class Game:
             if x in self.cities:
                 frame[7][x] = CITY
         for x in LAUNCH_PIXELS:
-            frame[7][x] = LAUNCHER if self.launcher_ok else LAUNCHER_DOWN
+            frame[7][x] = LAUNCHER_DOWN if not self.launcher_ok else LAUNCHER if self.ammo else LAUNCHER_EMPTY
         for m in self.missiles:
             for tx, ty in m.trail[:-1]:
                 if 0 <= int(ty) <= 7 and 0 <= int(tx) <= 7:
